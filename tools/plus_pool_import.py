@@ -34,6 +34,17 @@ sys.path.insert(0, str(_PROJECT_ROOT))
 _DRIVER_CHOICES = ["protocol", "roxy", "cloak", "browser_use", "skyvern", "same_as_registration"]
 
 
+def _read_account_text(path: Path) -> str:
+    """读取账号文件：兼容 Windows 记事本的 UTF-8（带 BOM）/ UTF-16 / GBK。"""
+    raw = path.read_bytes()
+    if raw.startswith(b"\xff\xfe") or raw.startswith(b"\xfe\xff"):
+        return raw.decode("utf-16")
+    try:
+        return raw.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        return raw.decode("gb18030")
+
+
 def _setup_logging(verbose: bool) -> None:
     logging.basicConfig(
         level=logging.DEBUG if verbose else logging.INFO,
@@ -80,9 +91,12 @@ def main(argv: list[str] | None = None) -> int:
         print(f"[错误] 账号文件不存在: {path}", file=sys.stderr)
         return 2
     try:
-        text = path.read_text(encoding="utf-8")
+        text = _read_account_text(path)
     except OSError as exc:
         print(f"[错误] 读取账号文件失败: {exc}", file=sys.stderr)
+        return 2
+    except UnicodeDecodeError:
+        print("[错误] 账号文件编码无法识别，请另存为 UTF-8", file=sys.stderr)
         return 2
 
     accounts, errors = parse_plus_accounts(text)

@@ -296,3 +296,22 @@ class RunImportTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class AccountFileEncodingTests(unittest.TestCase):
+    def test_reads_utf16_gbk_and_utf8_bom(self):
+        from tools.plus_pool_import import _read_account_text
+
+        text = "a@example.com----pw----" + SECRET + "\n"
+        with tempfile.TemporaryDirectory() as td:
+            p16 = Path(td) / "utf16.txt"
+            p16.write_bytes(text.encode("utf-16"))
+            self.assertEqual(_read_account_text(p16), text)
+
+            pgbk = Path(td) / "gbk.txt"
+            pgbk.write_bytes(text.encode("gb18030"))
+            self.assertEqual(_read_account_text(pgbk), text)
+
+            pbom = Path(td) / "bom.txt"
+            pbom.write_bytes(text.encode("utf-8-sig"))
+            self.assertEqual(_read_account_text(pbom), text)
