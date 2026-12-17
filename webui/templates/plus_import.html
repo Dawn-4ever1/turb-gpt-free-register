@@ -1,0 +1,160 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Plus 账号导入</title>
+  <style>
+    :root { color-scheme:light; --ink:#25324b; --muted:#8490a5; --line:#e8edf5; --blue:#3f6df6; }
+    * { box-sizing:border-box; }
+    body { margin:0; background:#f5f7fc; color:var(--ink); font:14px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC",sans-serif; }
+    main { max-width:1180px; margin:36px auto; padding:0 32px 32px; }
+    header { display:flex; align-items:center; justify-content:space-between; gap:24px; margin-bottom:28px; }
+    .eyebrow { font-size:10px; font-weight:700; letter-spacing:1.8px; color:var(--blue); margin-bottom:7px; }
+    h1 { font-size:27px; letter-spacing:-.6px; margin:0; }
+    p { margin:8px 0; }
+    header p, .hint { color:var(--muted); font-size:13px; }
+    a { color:var(--blue); text-decoration:none; }
+    .back-link { border:1px solid #dfe6f3; padding:9px 15px; border-radius:10px; background:#fff; white-space:nowrap; font-size:13px; }
+    section { background:#fff; border:1px solid var(--line); border-radius:14px; padding:24px; box-shadow:0 4px 16px #25324b03; }
+    .row { display:flex; gap:16px; align-items:center; flex-wrap:wrap; margin:14px 0; }
+    label.field { font-size:12px; color:#606266; display:flex; align-items:center; gap:8px; }
+    input[type=text], input[type=number] { border:1px solid #dfe5f0; border-radius:8px; padding:8px 10px; font:inherit; color:var(--ink); background:#fff; }
+    textarea { display:block; width:100%; min-height:220px; resize:vertical; padding:13px; border:1px solid #e0e6f1; border-radius:9px; background:#fbfcff; color:var(--ink); font:12px/1.9 ui-monospace,SFMono-Regular,monospace; }
+    .btn { display:inline-flex; align-items:center; justify-content:center; gap:6px; background:#fff; border:1px solid #dfe5f0; border-radius:8px; padding:9px 15px; color:#5c6b85; font-size:12px; font-weight:500; cursor:pointer; white-space:nowrap; }
+    .btn:hover { background:#f5f8ff; border-color:#b7c8f8; }
+    .btn.primary { color:#fff; background:var(--blue); border-color:var(--blue); }
+    .btn:disabled { opacity:.45; cursor:not-allowed; }
+    .actions { display:flex; gap:10px; margin:12px 0; flex-wrap:wrap; }
+    #plusImportMessage { padding:11px 14px; margin:12px 0; background:#f0f5ff; color:#5c76b8; border:1px solid #e3ebff; border-radius:8px; font-size:12px; white-space:pre-wrap; overflow-wrap:anywhere; }
+    #plusImportMessage[data-tone=error] { background:#fff4f4; color:#c45f5f; border-color:#f8dfdf; }
+    #plusImportMessage[data-tone=success] { background:#effaf5; color:#34946d; border-color:#dbf2e6; }
+    #plusImportSummary { white-space:pre-wrap; font-size:13px; color:#303133; margin:0 0 10px; }
+    #plusImportResults { white-space:pre-wrap; font-size:12px; color:#606266; margin:0; max-height:480px; overflow:auto; }
+    code { font:11px ui-monospace,monospace; color:#6376a2; }
+  </style>
+</head>
+<body>
+<main>
+  <header>
+    <div>
+      <div class="eyebrow">PLUS POOL · SUB2API</div>
+      <h1>Plus 账号导入</h1>
+      <p>把购买的 GPT Plus 账号（邮箱 / 密码 / 2FA 密钥）批量加入 sub2api 的「GPT PLUS号池」分组。</p>
+    </div>
+    <a href="/" class="back-link">← 返回控制台</a>
+  </header>
+
+  <section>
+    <p class="hint">每行一个账号：<code>email----password----totp_secret</code>（也支持 2FA: 前缀、完整导出行、TSV、JSON）。先点「预览」只读检查，不会登录、也不会消耗接码号码。</p>
+    <div class="row">
+      <label class="field">分组
+        <input id="plusImportGroup" type="text" value="GPT PLUS号池" style="width:180px;">
+      </label>
+      <label class="field">并发
+        <input id="plusImportWorkers" type="number" min="1" max="4" value="1" style="width:70px;">
+      </label>
+    </div>
+    <textarea id="plusImportText" placeholder="email----password----totp_secret"></textarea>
+    <div class="actions">
+      <button type="button" class="btn" id="btnPlusImportPreview">预览（dry-run）</button>
+      <button type="button" class="btn primary" id="btnPlusImportRun">开始导入</button>
+      <button type="button" class="btn" id="btnPlusImportRefresh">刷新状态</button>
+    </div>
+    <div id="plusImportMessage" hidden></div>
+    <pre id="plusImportSummary"></pre>
+    <pre id="plusImportResults"></pre>
+  </section>
+</main>
+<script>
+let plusImportPollTimer = null;
+
+function plusImportSetMessage(text, tone) {
+  const el = document.getElementById('plusImportMessage');
+  if (!text) { el.hidden = true; el.textContent = ''; return; }
+  el.hidden = false;
+  el.textContent = text;
+  el.dataset.tone = tone || '';
+}
+
+function plusImportSummaryText(summary) {
+  if (!summary) return '';
+  const g = summary.group || {};
+  const counts = summary.counts || {};
+  const parts = Object.keys(counts).sort().map(k => `${k}=${counts[k]}`);
+  return `分组: ${g.name || ''} (id=${g.id || ''})  汇总: ${parts.join(' ') || '-'}`;
+}
+
+function plusImportRender(status) {
+  const summaryEl = document.getElementById('plusImportSummary');
+  const resultsEl = document.getElementById('plusImportResults');
+  if (status.error) {
+    summaryEl.textContent = '';
+    plusImportSetMessage('错误: ' + status.error, 'error');
+  } else if (status.running) {
+    plusImportSetMessage('导入中…' + (status.started_at ? '（开始于 ' + status.started_at + '）' : ''), '');
+    summaryEl.textContent = '';
+  } else if (status.summary) {
+    plusImportSetMessage('', '');
+    summaryEl.textContent = plusImportSummaryText(status.summary);
+  } else {
+    summaryEl.textContent = '';
+  }
+  const rows = status.results || [];
+  resultsEl.textContent = rows.map(r => `[${r.action || ''}] ${r.email || '-'} ${r.message || ''}`.trim()).join('\n');
+}
+
+async function plusImportFetch(url, options) {
+  const response = await fetch(url, {credentials: 'same-origin', ...options});
+  let data = null;
+  try { data = await response.json(); } catch (e) { throw new Error('服务器响应无效，请刷新或重新登录'); }
+  if (!response.ok || !data || data.ok !== true) throw new Error((data && data.error) || ('HTTP ' + response.status));
+  return data;
+}
+
+async function plusImportRefresh() {
+  try {
+    const s = await plusImportFetch('/api/plus-import/status');
+    plusImportRender(s);
+    clearTimeout(plusImportPollTimer);
+    if (s.running) plusImportPollTimer = setTimeout(plusImportRefresh, 2000);
+  } catch (e) { /* 页面未登录等情况忽略 */ }
+}
+
+async function plusImportPreview() {
+  const text = (document.getElementById('plusImportText').value || '').trim();
+  if (!text) { plusImportSetMessage('先粘贴账号', 'error'); return; }
+  plusImportSetMessage('预览中…', '');
+  try {
+    const r = await plusImportFetch('/api/plus-import/preview', {
+      method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({text, group: document.getElementById('plusImportGroup').value}),
+    });
+    plusImportRender({summary: r.summary, results: (r.summary && r.summary.results) || []});
+  } catch (e) { plusImportSetMessage('预览失败: ' + e.message, 'error'); }
+}
+
+async function plusImportStart() {
+  const text = (document.getElementById('plusImportText').value || '').trim();
+  if (!text) { plusImportSetMessage('先粘贴账号', 'error'); return; }
+  if (!confirm('确定开始导入？会真实登录账号，触发手机验证时会消耗接码号码。')) return;
+  try {
+    await plusImportFetch('/api/plus-import/run', {
+      method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({
+        text,
+        group: document.getElementById('plusImportGroup').value,
+        workers: document.getElementById('plusImportWorkers').value,
+      }),
+    });
+    plusImportRefresh();
+  } catch (e) { plusImportSetMessage('启动失败: ' + e.message, 'error'); }
+}
+
+document.getElementById('btnPlusImportPreview').addEventListener('click', plusImportPreview);
+document.getElementById('btnPlusImportRun').addEventListener('click', plusImportStart);
+document.getElementById('btnPlusImportRefresh').addEventListener('click', plusImportRefresh);
+plusImportRefresh();
+</script>
+</body>
+</html>

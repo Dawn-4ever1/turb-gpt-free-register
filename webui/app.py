@@ -35,6 +35,22 @@ _PREPARED_DOWNLOAD_TTL = 600
 
 _POOL_SOURCE_VALUES = frozenset(("all", "outlook", "generic_api", "imap", "cloudflare_domain"))
 
+# Plus 账号导入（独立页 /plus-import）：同一时间只允许一个导入任务。
+_PLUS_IMPORT_LOCK = threading.Lock()
+_PLUS_IMPORT_STATE = {
+    "running": False,
+    "started_at": None,
+    "finished_at": None,
+    "results": [],
+    "summary": None,
+    "error": None,
+}
+_PLUS_IMPORT_MAX_RESULTS = 2000
+
+
+def _plus_import_now() -> str:
+    return time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime())
+
 
 def _pool_source_arg(default: str = "outlook") -> str:
     src = str(request.args.get("source") or "").strip().lower()
@@ -428,6 +444,12 @@ def create_app(auth_code: str | None = None) -> Flask:
     @app.get("/codex-batches")
     def codex_batch_page():
         response = make_response(render_template("codex_batches.html"))
+        response.headers["Cache-Control"] = "no-store"
+        return response
+
+    @app.get("/plus-import")
+    def plus_import_page():
+        response = make_response(render_template("plus_import.html"))
         response.headers["Cache-Control"] = "no-store"
         return response
 
@@ -2708,6 +2730,97 @@ def create_app(auth_code: str | None = None) -> Flask:
         p = codex_retry_service.log_path(email)
         return jsonify(_read_log_tail(p, max_bytes=50_000,
                                      running_fn=lambda: codex_retry_service.is_retrying(email)))
+
+    # ----------------------------------------------------------
+    # Plus 账号导入（购买账号 → sub2api GPT PLUS号池）
+    # ----------------------------------------------------------
+    @app.post("/api/plus-import/preview")
+    def api_plus_import_preview():
+        """只读预览：解析账号、解析分组、给出 would_create / would_group / skipped 计划。"""
+        from core.plus_pool_import import parse_plus_accounts, run_plus_pool_import
+
+        data = request.get_json(silent=True) or {}
+        text = str(data.get("text") or "")
+        group = str(data.get("group") or "").strip() or "GPT PLUS号池"
+        accounts, errors = parse_plus_accounts(text)
+        if not accounts and not errors:
+            return jsonify({"ok": False, "error": "账号内容为空"}), 400
+        try:
+            summary = run_plus_pool_import(accounts, group_arg=group, dry_run=True, parse_errors=errors)
+        except Exception as exc:
+            return jsonify({"ok": False, "error": f"{type(exc).__name__}: {exc}"}), 400
+        return jsonify({"ok": True, "summary": summary})
+
+    @app.post("/api/plus-import/run")
+    def api_plus_import_run():
+        """后台启动一次真实导入；进度用 /api/plus-import/status 轮询。"""
+        from core.plus_pool_import import DEFAULT_STATE_PATH, parse_plus_accounts, run_plus_pool_import
+
+        data = request.get_json(silent=True) or {}
+        text = str(data.get("text") or "")
+        group = str(data.get("group") or "").strip() or "GPT PLUS号池"
+        try:
+            workers = max(1, min(4, int(data.get("workers") or 1)))
+        except (TypeError, ValueError):
+            workers = 1
+        accounts, errors = parse_plus_accounts(text)
+        if not accounts:
+            return jsonify({"ok": False, "error": "没有有效账号"}), 400
+
+        with _PLUS_IMPORT_LOCK:
+            if _PLUS_IMPORT_STATE.get("running"):
+                return jsonify({"ok": False, "error": "已有 Plus 导入在跑，请等它结束"}), 409
+            _PLUS_IMPORT_STATE.update({
+                "running": True,
+                "started_at": _plus_import_now(),
+                "finished_at": None,
+                "results": [],
+                "summary": None,
+                "error": None,
+            })
+
+        def _on_result(result: dict) -> None:
+            with _PLUS_IMPORT_LOCK:
+                results = _PLUS_IMPORT_STATE["results"]
+                if len(results) < _PLUS_IMPORT_MAX_RESULTS:
+                    results.append(dict(result))
+
+        def _worker() -> None:
+            try:
+                summary = run_plus_pool_import(
+                    accounts,
+                    group_arg=group,
+                    workers=workers,
+                    state_path=DEFAULT_STATE_PATH,
+                    parse_errors=errors,
+                    on_result=_on_result,
+                )
+                with _PLUS_IMPORT_LOCK:
+                    _PLUS_IMPORT_STATE["summary"] = summary
+            except Exception as exc:
+                logger.exception("[PlusImport] WebUI 导入任务失败")
+                with _PLUS_IMPORT_LOCK:
+                    _PLUS_IMPORT_STATE["error"] = f"{type(exc).__name__}: {exc}"
+            finally:
+                with _PLUS_IMPORT_LOCK:
+                    _PLUS_IMPORT_STATE["running"] = False
+                    _PLUS_IMPORT_STATE["finished_at"] = _plus_import_now()
+
+        threading.Thread(target=_worker, name="plus-pool-import", daemon=True).start()
+        return jsonify({"ok": True, "started": True})
+
+    @app.get("/api/plus-import/status")
+    def api_plus_import_status():
+        with _PLUS_IMPORT_LOCK:
+            state = {
+                "running": bool(_PLUS_IMPORT_STATE.get("running")),
+                "started_at": _PLUS_IMPORT_STATE.get("started_at"),
+                "finished_at": _PLUS_IMPORT_STATE.get("finished_at"),
+                "results": list(_PLUS_IMPORT_STATE.get("results") or []),
+                "summary": _PLUS_IMPORT_STATE.get("summary"),
+                "error": _PLUS_IMPORT_STATE.get("error"),
+            }
+        return jsonify({"ok": True, **state})
 
     @app.get("/api/accounts/live-check-log")
     def api_account_live_check_log():

@@ -1,0 +1,6 @@
+# 示例账号文件（假数据）。每行一个账号：
+# email----password----totp_secret
+alice@example.com----your-password----JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP
+bob@example.com----your-password----2FA:JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP
+# 项目完整导出行也支持：
+carol@example.com---remail---your-password---https://2fa.run/----2FA:JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP

@@ -813,6 +813,17 @@ python tools/test_codex_oauth.py --email <已注册邮箱> --verbose
 
 ---
 
+## 购买账号批量加入 sub2api 分组
+
+`tools/plus_pool_import.py` 把外购的 GPT Plus 账号（邮箱 / 密码 / 2FA 密钥）批量加入 sub2api 的「GPT PLUS号池」分组，复用现有 Codex OAuth 登录 + 接码流程。WebUI 左侧有「Plus 导入」入口（`/plus-import`：粘贴账号 → 预览 → 开始导入），CLI 同样可用。详见 [`docs/plus-pool-import.md`](docs/plus-pool-import.md)。
+
+```bash
+python tools/plus_pool_import.py --file plus_accounts.txt --dry-run
+python tools/plus_pool_import.py --file plus_accounts.txt --group "GPT PLUS号池"
+```
+
+---
+
 ## 注册密码说明
 
 Roxy 注册如果遇到新版流程：
@@ -1006,6 +1017,7 @@ ENABLE_CODEX_AUTO = False
 │   ├── roxybrowser_client.py       # Roxy API 客户端
 │   ├── registration_service.py     # WebUI 注册线程池
 │   ├── codex_oauth.py              # Codex 协议/Roxy/Cloak 调度
+│   ├── plus_pool_import.py         # 购买账号批量入 sub2api 分组
 │   ├── email_provider.py           # 邮箱来源调度
 │   ├── cf_temp_mail_client.py      # Cloudflare Worker 临时邮箱
 │   ├── sms_provider.py             # 接码平台
@@ -1019,7 +1031,8 @@ ENABLE_CODEX_AUTO = False
 │   ├── sdk.js
 │   └── sentinel-runner.js
 ├── tools/
-│   └── test_codex_oauth.py         # Codex 单独补跑
+│   ├── test_codex_oauth.py         # Codex 单独补跑
+│   └── plus_pool_import.py         # 购买账号批量入 sub2api 分组
 └── L_API.md                        # 本地 L 接码接口说明
 ```
 

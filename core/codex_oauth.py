@@ -17,13 +17,16 @@
 build_codex_storage / save_codex_credential）沿用原流程。
 """
 import base64
+import contextvars
 import hashlib
 import json
 import logging
 import random
 import secrets
+import threading
 import time
 import uuid
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from urllib.parse import urlencode, urlparse, parse_qs, quote
 
@@ -191,8 +194,48 @@ def _codex_result(
     }
 
 
+# 外购账号不在本地 accounts 表里，登录所需的密码 / TOTP 由调用方临时注入。
+# 以邮箱（小写）为键，只在进程内有效；调用方用 account_credentials_scope 包住一次登录。
+_ACCOUNT_CREDENTIAL_OVERRIDES: dict[str, tuple[str, str]] = {}
+_ACCOUNT_CREDENTIAL_OVERRIDES_LOCK = threading.Lock()
+
+
+def set_account_credentials(email: str, password: str, totp_secret: str = "") -> None:
+    """临时覆盖某邮箱的登录密码 / TOTP 密钥（不写本地账号表）。"""
+    key = str(email or "").strip().lower()
+    if not key:
+        raise ValueError("email 为空")
+    with _ACCOUNT_CREDENTIAL_OVERRIDES_LOCK:
+        _ACCOUNT_CREDENTIAL_OVERRIDES[key] = (str(password or ""), str(totp_secret or "").strip())
+
+
+def clear_account_credentials(email: str) -> None:
+    key = str(email or "").strip().lower()
+    with _ACCOUNT_CREDENTIAL_OVERRIDES_LOCK:
+        _ACCOUNT_CREDENTIAL_OVERRIDES.pop(key, None)
+
+
+def _get_account_credentials_override(email: str) -> tuple[str, str] | None:
+    key = str(email or "").strip().lower()
+    with _ACCOUNT_CREDENTIAL_OVERRIDES_LOCK:
+        return _ACCOUNT_CREDENTIAL_OVERRIDES.get(key)
+
+
+@contextmanager
+def account_credentials_scope(email: str, password: str, totp_secret: str = ""):
+    """在 with 块内为该邮箱注入登录密码 / TOTP 密钥，退出即清理。"""
+    set_account_credentials(email, password, totp_secret)
+    try:
+        yield
+    finally:
+        clear_account_credentials(email)
+
+
 def _account_registration_password(email: str) -> str:
-    """读取账号的注册密码；不存在则返回空字符串。"""
+    """读取账号的注册密码；临时覆盖优先，其次本地账号表。"""
+    override = _get_account_credentials_override(email)
+    if override is not None:
+        return override[0]
     try:
         acc = db.get_account_by_email(email)
         if not acc:
@@ -212,7 +255,10 @@ def _account_registration_password(email: str) -> str:
 
 
 def _account_totp_secret(email: str) -> str:
-    """读取账号已开启的 2FA 密钥；不存在则返回空字符串。"""
+    """读取账号已开启的 2FA 密钥；临时覆盖优先，其次本地账号表。"""
+    override = _get_account_credentials_override(email)
+    if override is not None:
+        return override[1]
     try:
         acc = db.get_account_by_email(email)
         if not acc:
@@ -470,7 +516,31 @@ def _summarize_sub2_response(payload: dict) -> str:
     return str(payload)[:300]
 
 
-def _submit_sub2_callback(callback_url: str, *, session_id: str = "", redirect_uri: str = "") -> dict:
+# create-from-oauth 请求的 group_ids 作用域：批量导入用 sub2_group_scope([2]) 包住
+# 一次 run_codex_oauth，protocol / roxy 两条路径里的 _submit_sub2_callback 都能读到。
+_SUB2_GROUP_IDS: contextvars.ContextVar[tuple[int, ...] | None] = contextvars.ContextVar(
+    "sub2_group_ids", default=None
+)
+
+
+@contextmanager
+def sub2_group_scope(group_ids):
+    """在 with 块内给 sub2 create-from-oauth 请求附加 group_ids。"""
+    ids = tuple(int(g) for g in (group_ids or ()))
+    token = _SUB2_GROUP_IDS.set(ids or None)
+    try:
+        yield
+    finally:
+        _SUB2_GROUP_IDS.reset(token)
+
+
+def _submit_sub2_callback(
+    callback_url: str,
+    *,
+    session_id: str = "",
+    redirect_uri: str = "",
+    group_ids: list[int] | None = None,
+) -> dict:
     """提交 OAuth callback 给 sub2。"""
     from config import sub2api as _sub2_cfg
     path = str(getattr(_sub2_cfg, "SUB2_CODEX_CALLBACK_PATH", "/api/v1/admin/openai/create-from-oauth") or "/api/v1/admin/openai/create-from-oauth")
@@ -496,6 +566,9 @@ def _submit_sub2_callback(callback_url: str, *, session_id: str = "", redirect_u
         if mode in {"create_from_oauth", "create-from-oauth", "create_oauth_account"}:
             body.setdefault("concurrency", 3)
             body.setdefault("priority", 50)
+            scoped_group_ids = group_ids if group_ids is not None else _SUB2_GROUP_IDS.get()
+            if scoped_group_ids:
+                body["group_ids"] = [int(g) for g in scoped_group_ids]
 
     max_attempts = max(1, int(getattr(_cfg, "CPA_CALLBACK_SUBMIT_RETRIES", 5) or 5))
     base_delay = max(1.0, float(getattr(_cfg, "CPA_CALLBACK_SUBMIT_RETRY_DELAY", 6) or 6))
