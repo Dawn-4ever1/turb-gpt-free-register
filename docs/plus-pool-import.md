@@ -110,6 +110,26 @@ WebUI 左侧有「Plus 导入」入口（页面 `/plus-import`；改完代码后
 
 对应接口：`POST /api/plus-import/preview`、`POST /api/plus-import/run`、`GET /api/plus-import/status`。
 
+## Windows 使用
+
+- 命令用 Windows 路径即可：`python tools\plus_pool_import.py --file accounts.txt --dry-run`。
+- 账号文件编码自动识别：UTF-8（带 BOM）、UTF-16（记事本“Unicode”）、GBK 都能读；换行 CRLF 也兼容。
+- 拉代码后要**重启 WebUI**，左侧才会出现「Plus 导入」入口（页面 `/plus-import`）。
+- 走 Roxy 驱动时先启动 Windows 版 RoxyBrowser，`ROXY_API_BASE` 保持 `.env` 里的值（例如 `http://127.0.0.1:50000`）；不想开 Roxy 就加 `--driver protocol`。
+- 没有新增依赖，`requirements.txt` 不用重装。
+
+## 改动文件
+
+| 文件 | 作用 |
+| --- | --- |
+| `core/plus_pool_import.py` | 输入解析、sub2api 客户端、分类、状态文件、批量流程 |
+| `tools/plus_pool_import.py` | 命令行入口 |
+| `core/codex_oauth.py` | `account_credentials_scope()`、`sub2_group_scope()`、create-from-oauth 带 `group_ids` |
+| `webui/app.py` | `/plus-import` 页面与 `/api/plus-import/*` 三个接口 |
+| `webui/templates/plus_import.html` | 「Plus 导入」页面 |
+| `webui/templates/index.html` / `index_legacy.html` | 侧边栏入口 |
+| `tests/test_plus_pool_import.py` / `tests/test_webui_plus_import.py` | 单元测试 |
+
 ## 它做了什么
 
 1. 解析账号文件，校验 2FA 密钥。
